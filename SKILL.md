@@ -22,7 +22,7 @@ metadata:
 ├─ 分析项目依赖树/冲突/漏洞       → analyze <project_path> [--visualize --depth N | --impact | --list-parsers]
 ├─ 查询包详情                    → query <pkg> [-e <ecosystem>]
 ├─ 搜索包                        → search <keyword> [-e <ecosystem>]
-├─ 检查包安全漏洞                → security <pkg> [--priority] [--exit-code N] [--offline]
+├─ 检查包安全漏洞                → security <pkg> [--priority] [--exit-code N] [--version VERSION] [--offline]
 ├─ 生成完整报告                  → report <deps_data.json> [--format json|html|pdf|sarif|cyclonedx|sbom] [-o <file>]
 ├─ 评估依赖健康度                → health <project_path> [--allowed-licenses LIST] [--scorecard]
 ├─ 生成依赖 README 章节          → readme <project_path> [-o <file>]
@@ -32,6 +32,11 @@ metadata:
 ```
 
 支持 7 生态系统：Python(pypi) / Node.js(npm) / Java(maven) / Rust(crates) / Ruby(rubygems) / PHP(packagist) / .NET(nuget)。Go 和 C/C++ 不支持（无中央 registry）。
+
+### 执行边界
+
+只加载当前子命令的流程；分析、报告、升级模拟和监控不互相自动触发。优化默认只生成建议，只有用户明确要求修改才使用 `--apply`。监控和 webhook 不由一次性分析自动启动。
+单包离线安全查询需要已下载数据库和明确的锁定版本（`security requests --version 2.31.0 --offline`）；不查在线仓库或 deps.dev。不把未完成的扫描报告为零发现：单包扫描未完成返回 `127`。
 
 ## 主入口 · analyze-data
 

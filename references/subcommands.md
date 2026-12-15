@@ -187,7 +187,7 @@ python scripts/dependency_analyzer.py report deps_data.json --format json --allo
 
 ```bash
 python scripts/dependency_analyzer.py security requests --download-offline-db  # 下载该生态离线库
-python scripts/dependency_analyzer.py security requests --offline              # 只查本地库
+python scripts/dependency_analyzer.py security requests --version 2.31.0 --offline # 只查本地库（使用真实锁定版本）
 python scripts/dependency_analyzer.py analyze-data deps_data.json --security --cache  # TTL 缓存
 ```
 

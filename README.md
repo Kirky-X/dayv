@@ -25,7 +25,7 @@
 | `monitor` | 漏洞定时扫描 + webhook 告警 | `--cron` / `--webhook` / `--offline` / `--cache` |
 | `optimize` | 依赖配置优化（去重 + 删冗余 + 识别未使用） | `--check dedupe\|redundant\|unused` / `--deep` / `--apply` |
 
-**CI 退出码契约**：`0`=成功；`N`=`--exit-code N` 且发现漏洞；`128`=输入/解析失败。
+**CI 退出码契约**：`0`=成功；`N`=`--exit-code N` 且发现漏洞；`127`=单包扫描未完成；`128`=输入/解析失败。
 
 **7 个生态系统**：Python(PyPI) / Node.js(npm) / Java(Maven) / Rust(crates) / Ruby(RubyGems) / PHP(Packagist) / .NET(NuGet)。`security`/`query`/`search` 均支持 `-e` 指定生态。
 

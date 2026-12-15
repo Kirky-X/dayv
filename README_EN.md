@@ -25,7 +25,7 @@ English | [中文](README.md)
 | `monitor` | Scheduled vulnerability scans + webhook alerting | `--cron` / `--webhook` / `--offline` / `--cache` |
 | `optimize` | Dependency-config optimization (dedupe + remove redundancy + detect unused) | `--check dedupe\|redundant\|unused` / `--deep` / `--apply` |
 
-**CI exit-code contract**: `0` = success; `N` = `--exit-code N` and vulnerabilities found; `128` = input/parse failure.
+**CI exit-code contract**: `0` = success; `N` = `--exit-code N` and vulnerabilities found; `127` = package scan incomplete; `128` = input/parse failure. Offline package scans require `--version` and a previously downloaded OSV database.
 
 **7 ecosystems**: Python(PyPI) / Node.js(npm) / Java(Maven) / Rust(crates) / Ruby(RubyGems) / PHP(Packagist) / .NET(NuGet). `security`/`query`/`search` all support `-e` to specify the ecosystem.
 

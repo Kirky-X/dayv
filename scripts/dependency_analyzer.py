@@ -76,6 +76,7 @@ OSV_BATCH_CHUNK = 250  # OSV querybatch 上限 1000，保守分片
 #   0   = 成功（含"未发现漏洞"）
 #   N   = --exit-code N 且发现漏洞（默认 0 保持兼容，不破坏既有调用方）
 #   128 = 输入/解析失败（manifest/lockfile/deps_data 缺失或格式非法）
+EXIT_SCAN_INCOMPLETE = 127
 EXIT_INPUT_ERROR = 128
 
 # 内部 ecosystem 标识 → OSV ecosystem 名（单一来源：ecosystem_registry）
@@ -3832,54 +3833,59 @@ def cmd_security(args):
     print(f"正在检查包安全漏洞: {package_name} (ecosystem: {ecosystem})")
     print("=" * 70)
 
-    # 查询包真实最新版本（避免用假版本导致 false positive）
-    latest_version = None
-    try:
-        import json as _json
-        import subprocess as _sp
-
-        script_name = eco_reg.script_for(ecosystem)
-        if not script_name:
-            print(f"\n❌ 不支持 ecosystem={ecosystem}（注册表无对应查询脚本）")
-            return
-        script_path = Path(__file__).parent / script_name
-        if not script_path.exists():
-            print(f"\n❌ 不支持 ecosystem={ecosystem}（找不到 {script_path.name}）")
-            return
-        result = _sp.run(
-            [sys.executable, str(script_path), package_name],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if result.returncode == 0:
-            pkg_info = _json.loads(result.stdout)
-            latest_version = pkg_info.get("latest_version", "")
-    except Exception as e:
-        logger.warning(f"查询 {package_name} 最新版本失败: {e}")
-
-    if not latest_version:
-        print(f"\n⚠️ 无法获取 {package_name} 的最新版本（网络不可用或包不存在）")
-        print("   跳过漏洞检查：使用假版本会导致 false positive 报告。")
-        print("   请检查网络连接或确认包名后重试。")
-        return
-
-    print(f"最新版本: {latest_version}")
-
-    # 离线库（R9）：--download-offline-db 先下载；--offline 只查本地库
     import osv_offline
 
     offline = getattr(args, "offline", False)
-    if getattr(args, "download_offline_db", False):
+    download = getattr(args, "download_offline_db", False)
+    version = getattr(args, "version", None)
+    if offline and download:
+        logger.error("--offline 不可与 --download-offline-db 同用；请分开执行")
+        sys.exit(EXIT_INPUT_ERROR)
+    if offline and not version:
+        logger.error("--offline 需要 --version <实际锁定版本>，不查询在线仓库")
+        sys.exit(EXIT_INPUT_ERROR)
+
+    if download:
         try:
             meta = osv_offline.download_offline_db([ecosystem])
+            print(f"📥 离线库已下载: {ecosystem}（{meta[ecosystem]['vulns']} 条漏洞）")
         except Exception as e:
-            print(f"\n❌ 离线库下载失败: {e}")
-            sys.exit(1)
-        print(f"📥 离线库已下载: {ecosystem}（{meta[ecosystem]['vulns']} 条漏洞）")
-    if offline and osv_offline.db_meta(ecosystem) is None:
-        print(f"\n❌ {ecosystem} 离线库未下载，请先运行 --download-offline-db")
+            logger.error(f"离线库下载失败: {e}")
+            sys.exit(EXIT_SCAN_INCOMPLETE)
+        if not version:
+            return  # 单独下载数据库，不隐式开始扫描
+
+    if not version:
+        import subprocess
+
+        script_name = eco_reg.script_for(ecosystem)
+        script_path = Path(__file__).parent / (script_name or "")
+        if not script_name or not script_path.is_file():
+            logger.error(f"不支持 ecosystem={ecosystem}（缺少查询脚本）")
+            sys.exit(EXIT_INPUT_ERROR)
+        try:
+            result = subprocess.run(
+                [sys.executable, str(script_path), package_name],
+                capture_output=True, text=True, timeout=60,
+            )
+            if result.returncode == 0:
+                version = json.loads(result.stdout).get("latest_version")
+        except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError) as e:
+            logger.warning(f"查询 {package_name} 最新版本失败: {e}")
+
+    if not version:
+        logger.error(f"未完成扫描：无法获取 {package_name} 的最新版本；可用 --version 指定锁定版本")
+        sys.exit(EXIT_SCAN_INCOMPLETE)
+
+    if not isinstance(version, str) or not re.fullmatch(r"[vV]?\d[0-9A-Za-z.!+_~-]*", version) or re.search(r"(?:^|\.)x(?:$|\.)", version, re.I):
+        logger.error("需要单个具体版本，不接受范围或标签")
         sys.exit(EXIT_INPUT_ERROR)
+
+    if offline and osv_offline.db_meta(ecosystem) is None:
+        logger.error(f"未完成扫描：{ecosystem} 离线库未下载，请先运行 --download-offline-db")
+        sys.exit(EXIT_SCAN_INCOMPLETE)
+
+    print(f"扫描版本: {version}")
 
     # 创建临时分析器
     analyzer = DependencyAnalyzer(
@@ -3901,7 +3907,7 @@ def cmd_security(args):
     try:
         # 用真实版本创建 DependencyNode
         pkg = DependencyNode(
-            name=package_name, version=latest_version, ecosystem=ecosystem
+            name=package_name, version=version, ecosystem=ecosystem, version_resolved=True
         )
 
         packages = [pkg]
@@ -3910,12 +3916,16 @@ def cmd_security(args):
         analyzer.build_dependency_graph(packages, edges)
 
         # OSV 扫描失败时显式告知（不静默谎报"无漏洞"）
-        if not analyzer.osv_scan_status.get("scanned"):
+        status = analyzer.osv_scan_status
+        if not status.get("scanned"):
             print(
                 f"\n⚠️ 安全漏洞扫描未完成：{analyzer.osv_scan_status.get('reason', '未知')}"
             )
             print("   漏洞列表可能不完整，请检查网络后重试或人工核查。")
-            return
+            sys.exit(EXIT_SCAN_INCOMPLETE)
+
+        skipped = status.get("skipped", {})
+        incomplete = any(skipped.values()) if isinstance(skipped, dict) else bool(skipped)
 
         # 检查漏洞
         vulns = analyzer.assess_security()
@@ -3939,7 +3949,7 @@ def cmd_security(args):
                     for v in vulns
                 ]
                 # 单包 security 查询：被检查的包本身视为根依赖（ecosystem 随 -e）
-                deps_data = _security_deps_data(package_name, latest_version, ecosystem)
+                deps_data = _security_deps_data(package_name, version, ecosystem)
                 prioritized = vulnerability_prioritizer.prioritize_vulnerabilities(
                     vuln_dicts, deps_data
                 )
@@ -3955,19 +3965,18 @@ def cmd_security(args):
                     print(f"  描述: {vuln.description}")
                     if vuln.fixed_version:
                         print(f"  修复版本: {vuln.fixed_version}")
-        else:
+        elif not incomplete:
             print("\n✅ 未发现已知安全漏洞")
 
         # deps.dev findings（R10，v3alpha 增强信号；失败静默跳过不阻断）
-        try:
-            import depsdev_client
+        dep_findings = None
+        if not offline:
+            try:
+                import depsdev_client
 
-            dep_findings = depsdev_client.get_findings(
-                ecosystem, package_name, latest_version
-            )
-        except Exception as e:
-            logger.warning(f"deps.dev findings 拉取失败（跳过增强信号）: {e}")
-            dep_findings = None
+                dep_findings = depsdev_client.get_findings(ecosystem, package_name, version)
+            except Exception as e:
+                logger.warning(f"deps.dev findings 拉取失败（跳过增强信号）: {e}")
         if dep_findings:
             print("\ndeps.dev findings（v3alpha 增强信号，实验 API）:")
             for f in dep_findings:
@@ -3986,6 +3995,10 @@ def cmd_security(args):
                     print(f"  - {ftype}")
 
         display_ignored_vulnerabilities(analyzer.ignored_vulnerabilities)
+
+        if incomplete:
+            logger.error(f"安全漏洞扫描未完成，存在未覆盖项: {skipped}")
+            sys.exit(EXIT_SCAN_INCOMPLETE)
 
         # CI 门禁退出码：发现漏洞即按 --exit-code 指定的码退出（默认 0 兼容）
         exit_code = getattr(args, "exit_code", 0) or 0
@@ -4610,6 +4623,9 @@ def main():
     # security 命令
     security_parser = subparsers.add_parser("security", help="检查安全漏洞")
     security_parser.add_argument("package", help="包名")
+    security_parser.add_argument(
+        "--version", help="扫描指定具体版本；离线扫描必须提供，不查询在线仓库",
+    )
     security_parser.add_argument(
         "-e",
         "--ecosystem",
